@@ -31,7 +31,7 @@ service "web" {
 }
 ```
 
-This repository holds the Go reference implementation: a parser with semantic validation, the canonical formatter, LKAL-JSON conversion, path operations, the schema validator (`github.com/Kaikei-e/LKAL/schema`), and the `lkal` command. It uses only the standard library. The format is at **draft v0.3** (core document syntax `@lkal "0.1"`, schema language `lkal-schema = "0.2"` and `"0.3"`, not yet released) and may change.
+This repository holds the Go reference implementation: a parser with semantic validation, the canonical formatter, LKAL-JSON conversion, path operations, the schema validator (`github.com/Kaikei-e/LKAL/schema`), and the `lkal` command. It uses only the standard library. The format is at **draft v0.3** (core document syntax `@lkal "0.1"`, schema language `lkal-schema = "0.2"` and `"0.3"`) and may change.
 
 ## Values
 
