@@ -38,6 +38,7 @@ release:
   github:
     owner: Kaikei-e
     name: LKAL
+  prerelease: auto
 
 snapshot:
   version_template: "{{ incpatch .Version }}-snapshot"

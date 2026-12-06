@@ -7,9 +7,6 @@ on:
         description: "Semver tag to create, for example v0.2.0"
         required: true
         type: string
-  push:
-    tags:
-      - "v[0-9]+.[0-9]+.[0-9]+*"
 
 permissions: {}
 
@@ -20,7 +17,6 @@ concurrency:
 jobs:
   tag:
     name: Create tag
-    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -77,7 +73,9 @@ jobs:
 
   release:
     name: Publish GitHub Release
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    # A ref created with the workflow token does not start another run, so
+    # publishing has to happen in this one.
+    needs: tag
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -86,6 +84,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: refs/tags/${{ inputs.version }}
           persist-credentials: false
           fetch-depth: 0
 
