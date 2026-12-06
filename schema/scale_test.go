@@ -303,3 +303,60 @@ root {
 		)
 	})
 }
+
+func TestKeyRefSuggestionScalesLinearly(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping scaling test in short mode")
+	}
+
+	sch := mustCompile(t, `@lkal "0.1"
+
+lkal-schema = "0.3"
+
+root {
+  field "m" {
+    type = .map
+    value { type = .int }
+  }
+  field "r" {
+    type = .list
+    items { type = .string }
+  }
+  key-ref "k" { from = "r", to = "m" }
+}
+`)
+
+	buildDoc := func(prefixLen int) *lkal.File {
+		prefix := strings.Repeat("a", prefixLen)
+		var b strings.Builder
+		b.Grow(256*(prefixLen+16) + 64*(prefixLen+12))
+		b.WriteString("@lkal \"0.1\"\n\nm {\n")
+		for i := 0; i < 256; i++ {
+			fmt.Fprintf(&b, "  \"%s%03d\" = %d\n", prefix, i, i)
+		}
+		b.WriteString("}\nr = [")
+		for i := 0; i < 64; i++ {
+			if i > 0 {
+				b.WriteString(", ")
+			}
+			fmt.Fprintf(&b, "\"%sx%03d\"", prefix, i)
+		}
+		b.WriteString("]\n")
+		return mustParse(t, fmt.Sprintf("keyref_scale_%d.lkal", prefixLen), b.String())
+	}
+
+	docN := buildDoc(250)
+	doc4N := buildDoc(1000)
+
+	for _, doc := range []*lkal.File{docN, doc4N} {
+		errs := assertErrorList(t, sch.Validate(doc))
+		if len(errs) == 0 || errs[0].Code != "L512" {
+			t.Fatalf("expected L512 errors, got %v", errs)
+		}
+	}
+
+	assertLinear8x(t,
+		func() { _ = sch.Validate(docN) },
+		func() { _ = sch.Validate(doc4N) },
+	)
+}

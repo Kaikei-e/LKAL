@@ -843,3 +843,181 @@ ref = "ghost"
 		}
 	})
 }
+
+func TestV03KeyRefTargetAbsentOrMistyped(t *testing.T) {
+	const src = `@lkal "0.1"
+
+lkal-schema = "0.3"
+
+root {
+  field "rec" {
+    type = .record
+    field "inner" {
+      type = .map
+      value { type = .int }
+    }
+  }
+  field "s" {
+    type = .list
+    items { type = .string }
+  }
+  key-ref "e" { from = "s", to = "rec/inner" }
+}
+`
+	s := mustCompile(t, src)
+
+	t.Run("mistyped_outer_record", func(t *testing.T) {
+		doc := `@lkal "0.1"
+
+rec = 5
+s = ["a", "b"]
+`
+		errs := v03kValidateBothErrs(t, s, doc)
+		if len(errs) != 1 {
+			t.Fatalf("expected exactly 1 error, got %d:\n%v", len(errs), errs)
+		}
+		if errs[0].Code != "L501" || errs[0].Path != "rec" {
+			t.Errorf("got (%s, %q), want (L501, %q)", errs[0].Code, errs[0].Path, "rec")
+		}
+	})
+
+	t.Run("mistyped_inner_map", func(t *testing.T) {
+		doc := `@lkal "0.1"
+
+rec {
+  inner = "x"
+}
+s = ["a", "b"]
+`
+		errs := v03kValidateBothErrs(t, s, doc)
+		if len(errs) != 1 {
+			t.Fatalf("expected exactly 1 error, got %d:\n%v", len(errs), errs)
+		}
+		if errs[0].Code != "L501" || errs[0].Path != "rec/inner" {
+			t.Errorf("got (%s, %q), want (L501, %q)", errs[0].Code, errs[0].Path, "rec/inner")
+		}
+	})
+
+	t.Run("absent_outer_record", func(t *testing.T) {
+		doc := `@lkal "0.1"
+
+s = ["a"]
+`
+		errs := v03kValidateBothErrs(t, s, doc)
+		if len(errs) != 1 {
+			t.Fatalf("expected exactly 1 error, got %d:\n%v", len(errs), errs)
+		}
+		wantHint := `element 1: no entry "a" in rec/inner`
+		if errs[0].Code != "L512" || errs[0].Path != "s" || errs[0].Hint != wantHint {
+			t.Errorf("got (%s, %q, %q), want (L512, %q, %q)",
+				errs[0].Code, errs[0].Path, errs[0].Hint, "s", wantHint)
+		}
+	})
+
+	t.Run("absent_inner_map", func(t *testing.T) {
+		doc := `@lkal "0.1"
+
+rec {}
+s = ["a"]
+`
+		errs := v03kValidateBothErrs(t, s, doc)
+		if len(errs) != 1 {
+			t.Fatalf("expected exactly 1 error, got %d:\n%v", len(errs), errs)
+		}
+		wantHint := `element 1: no entry "a" in rec/inner`
+		if errs[0].Code != "L512" || errs[0].Path != "s" || errs[0].Hint != wantHint {
+			t.Errorf("got (%s, %q, %q), want (L512, %q, %q)",
+				errs[0].Code, errs[0].Path, errs[0].Hint, "s", wantHint)
+		}
+	})
+
+	t.Run("present_and_resolved", func(t *testing.T) {
+		doc := `@lkal "0.1"
+
+rec {
+  inner {
+    a = 1
+  }
+}
+s = ["a"]
+`
+		v03kValidateBothOK(t, s, doc)
+	})
+}
+
+func TestV03KeyRefSuggestionLongKeys(t *testing.T) {
+	const src = `@lkal "0.1"
+
+lkal-schema = "0.3"
+
+root {
+  field "m" {
+    type = .map
+    value { type = .int }
+  }
+  field "r" {
+    type = .list
+    items { type = .string }
+  }
+  key-ref "k" { from = "r", to = "m" }
+}
+`
+	s := mustCompile(t, src)
+	p := strings.Repeat("a", 300)
+
+	buildDoc := func(keys []string, ref string) string {
+		var b strings.Builder
+		b.WriteString("@lkal \"0.1\"\n\nm {\n")
+		for _, k := range keys {
+			fmt.Fprintf(&b, "  %q = 1\n", k)
+		}
+		fmt.Fprintf(&b, "}\nr = [%q]\n", ref)
+		return b.String()
+	}
+
+	cases := []struct {
+		name     string
+		keys     []string
+		ref      string
+		wantHint string
+	}{
+		{
+			name:     "tie_breaks_lexicographically",
+			keys:     []string{p + "x", p + "y"},
+			ref:      p + "z",
+			wantHint: fmt.Sprintf("element 1: did you mean %q?", p+"x"),
+		},
+		{
+			name:     "distance_3_no_suggestion",
+			keys:     []string{p + "bcd"},
+			ref:      p,
+			wantHint: fmt.Sprintf("element 1: no entry %q in m", p),
+		},
+		{
+			name:     "distance_2_at_front",
+			keys:     []string{"bb" + p},
+			ref:      p,
+			wantHint: fmt.Sprintf("element 1: did you mean %q?", "bb"+p),
+		},
+		{
+			name:     "distance_1_beats_distance_2",
+			keys:     []string{p + "cd", "c" + p},
+			ref:      p,
+			wantHint: fmt.Sprintf("element 1: did you mean %q?", "c"+p),
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			errs := v03kValidateBothErrs(t, s, buildDoc(tc.keys, tc.ref))
+			if len(errs) != 1 {
+				t.Fatalf("expected exactly 1 error, got %d:\n%v", len(errs), errs)
+			}
+			e := errs[0]
+			if e.Code != "L512" || e.Path != "r" || e.Hint != tc.wantHint {
+				t.Errorf("got (%s, %q, %q), want (L512, %q, %q)",
+					e.Code, e.Path, e.Hint, "r", tc.wantHint)
+			}
+		})
+	}
+}

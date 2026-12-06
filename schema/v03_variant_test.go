@@ -1183,3 +1183,38 @@ func TestV03VariantDefault(t *testing.T) {
 		}
 	}
 }
+
+func TestV03VariantDefaultCycleIsTypeLevel(t *testing.T) {
+	const src = `@lkal "0.1"
+lkal-schema = "0.3"
+
+def "n" {
+  type = .record
+  discriminator = "k"
+  field "k" {
+    type = .enum
+    required = true
+    values = [.a, .b]
+  }
+  variant "a" {
+    field "child" {
+      use = &def/n
+      default { k = .b }
+    }
+  }
+  variant "b" {}
+}
+
+root {
+  field "top" { use = &def/n }
+}
+`
+	errs := v03vCompileErrors(t, src)
+	v03vMatchErrors(t, "Compile", errs, []v03vWantErr{
+		{
+			code: "L606",
+			path: "def/n/variant/a/field/child/default",
+			hint: "default expansion cycles",
+		},
+	}, true)
+}

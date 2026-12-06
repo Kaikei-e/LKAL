@@ -1060,3 +1060,59 @@ func TestV03QuantityCoreSemantics(t *testing.T) {
 		}
 	})
 }
+
+func TestV03Version02MisplacedKeywordKeepsHint(t *testing.T) {
+	tests := []struct {
+		name     string
+		src      string
+		wantPath string
+		wantHint string
+	}{
+		{
+			name:     "min_exclusive_in_root",
+			src:      v03bSchema02(`  min-exclusive = 0`),
+			wantPath: "root/min-exclusive",
+			wantHint: "allowed fields: doc, open, reserved, field",
+		},
+		{
+			name: "min_exclusive_in_map_key",
+			src: v03bSchema02(`  field "m" {
+    type = .map
+    key {
+      min-exclusive = 1
+    }
+    value { type = .int }
+  }`),
+			wantPath: "root/field/m/key/min-exclusive",
+			wantHint: "allowed fields: doc, min-length, max-length, pattern, one-of",
+		},
+		{
+			name: "variant_at_top_level",
+			src: `@lkal "0.1"
+lkal-schema = "0.2"
+variant = 1
+root {}
+`,
+			wantPath: "variant",
+			wantHint: "allowed fields: lkal-schema, id, version, doc, root, def",
+		},
+		{
+			name:     "control_min_exclusive_on_int_field",
+			src:      v03bSchema02(`  field "n" { type = .int, min-exclusive = 0 }`),
+			wantPath: "root/field/n/min-exclusive",
+			wantHint: `min-exclusive requires lkal-schema = "0.3"`,
+		},
+		{
+			name:     "control_key_ref_in_root",
+			src:      v03bSchema02(`  key-ref "k" { from = "a", to = "b" }`),
+			wantPath: "root/key-ref",
+			wantHint: `key-ref requires lkal-schema = "0.3"`,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			v03bCompileExpectOneError(t, tc.src, "L601", tc.wantPath, tc.wantHint)
+		})
+	}
+}
