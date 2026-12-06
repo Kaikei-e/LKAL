@@ -2,6 +2,7 @@ package schema
 
 import (
 	"fmt"
+	"math/big"
 	"slices"
 	"strconv"
 	"strings"
@@ -229,26 +230,39 @@ func (v *validator) validateString(spec *typeSpec, s string, path []string, elem
 
 func (v *validator) validateInt(spec *typeSpec, n int64, path []string, elemIdx int) {
 	numStr := strconv.FormatInt(n, 10)
-	if spec.hasMin && compareBase10(numStr, spec.minVal) < 0 {
-		v.addNodeErr(path, elemIdx, "L504", "must be >= "+spec.minVal)
-	}
-	if spec.hasMax && compareBase10(numStr, spec.maxVal) > 0 {
-		v.addNodeErr(path, elemIdx, "L504", "must be <= "+spec.maxVal)
-	}
+	v.validateNumericBounds(spec, numStr, path, elemIdx)
 	if spec.hasNumericOneOf() && !spec.numericOneOfMatch(numStr) {
 		v.addNodeErr(path, elemIdx, "L506", spec.numericOneOfHint())
 	}
 }
 
 func (v *validator) validateDecimal(spec *typeSpec, dec string, path []string, elemIdx int) {
-	if spec.hasMin && compareBase10(dec, spec.minVal) < 0 {
-		v.addNodeErr(path, elemIdx, "L504", "must be >= "+spec.minVal)
-	}
-	if spec.hasMax && compareBase10(dec, spec.maxVal) > 0 {
-		v.addNodeErr(path, elemIdx, "L504", "must be <= "+spec.maxVal)
-	}
+	v.validateNumericBounds(spec, dec, path, elemIdx)
 	if spec.hasNumericOneOf() && !spec.numericOneOfMatch(dec) {
 		v.addNodeErr(path, elemIdx, "L506", spec.numericOneOfHint())
+	}
+}
+
+func (v *validator) validateNumericBounds(spec *typeSpec, numStr string, path []string, elemIdx int) {
+	if spec.hasMin {
+		cmp := compareBase10(numStr, spec.minVal)
+		if spec.minExclusive {
+			if cmp <= 0 {
+				v.addNodeErr(path, elemIdx, "L504", "must be > "+spec.minVal)
+			}
+		} else if cmp < 0 {
+			v.addNodeErr(path, elemIdx, "L504", "must be >= "+spec.minVal)
+		}
+	}
+	if spec.hasMax {
+		cmp := compareBase10(numStr, spec.maxVal)
+		if spec.maxExclusive {
+			if cmp >= 0 {
+				v.addNodeErr(path, elemIdx, "L504", "must be < "+spec.maxVal)
+			}
+		} else if cmp > 0 {
+			v.addNodeErr(path, elemIdx, "L504", "must be <= "+spec.maxVal)
+		}
 	}
 }
 
@@ -261,7 +275,47 @@ func (v *validator) validateEnum(spec *typeSpec, e string, path []string, elemId
 func (v *validator) validateQuantity(spec *typeSpec, q lkal.Quantity, path []string, elemIdx int) {
 	if len(spec.units) > 0 && !spec.unitSet[q.Unit] {
 		v.addNodeErr(path, elemIdx, "L507", "use one of "+strings.Join(spec.units, ", "))
+		return
 	}
+	if !spec.hasQtyMin && !spec.hasQtyMax {
+		return
+	}
+	scaled := scaledQuantity(q, spec.unitScales)
+	if scaled == nil {
+		return
+	}
+	if spec.hasQtyMin {
+		cmp := scaled.Cmp(spec.qtyMin.scaled)
+		if spec.qtyMin.exclusive {
+			if cmp <= 0 {
+				v.addNodeErr(path, elemIdx, "L504", "must be > "+spec.qtyMin.raw)
+			}
+		} else if cmp < 0 {
+			v.addNodeErr(path, elemIdx, "L504", "must be >= "+spec.qtyMin.raw)
+		}
+	}
+	if spec.hasQtyMax {
+		cmp := scaled.Cmp(spec.qtyMax.scaled)
+		if spec.qtyMax.exclusive {
+			if cmp >= 0 {
+				v.addNodeErr(path, elemIdx, "L504", "must be < "+spec.qtyMax.raw)
+			}
+		} else if cmp > 0 {
+			v.addNodeErr(path, elemIdx, "L504", "must be <= "+spec.qtyMax.raw)
+		}
+	}
+}
+
+func scaledQuantity(q lkal.Quantity, scales map[string]*big.Rat) *big.Rat {
+	scale, ok := scales[q.Unit]
+	if !ok {
+		return nil
+	}
+	num, ok := new(big.Rat).SetString(q.Number)
+	if !ok {
+		return nil
+	}
+	return new(big.Rat).Mul(num, scale)
 }
 
 func (v *validator) validateRef(spec *typeSpec, r lkal.Ref, path []string, elemIdx int) {
@@ -317,36 +371,306 @@ func (v *validator) validateList(spec *typeSpec, lst lkal.List, path []string) {
 	}
 }
 
+type activeVariant struct {
+	vs     *variantSet
+	tag    string
+	chosen *variantSpec
+}
+
+func resolveVariantChain(spec *typeSpec, present map[string]lkal.Value) ([]activeVariant, *variantSet) {
+	var chain []activeVariant
+	ownerFields := spec.fields
+	vs := spec.variants
+	for vs != nil && !vs.broken {
+		val, exists := present[vs.discField]
+		if !exists {
+			return chain, vs
+		}
+		e, isEnum := val.(lkal.Enum)
+		if !isEnum {
+			return chain, vs
+		}
+		discSpec := ownerFields[vs.discField].spec.deref()
+		if !discSpec.enumSet[string(e)] {
+			return chain, vs
+		}
+		chosen := vs.variants[string(e)]
+		chain = append(chain, activeVariant{
+			vs:     vs,
+			tag:    string(e),
+			chosen: chosen,
+		})
+		ownerFields = chosen.fields
+		vs = chosen.variants
+	}
+	return chain, nil
+}
+
+func lookupEffectiveField(spec *typeSpec, chain []activeVariant, name string) (*fieldSpec, bool) {
+	if fs, ok := spec.fields[name]; ok {
+		return fs, true
+	}
+	for _, av := range chain {
+		if fs, ok := av.chosen.fields[name]; ok {
+			return fs, true
+		}
+	}
+	return nil, false
+}
+
 func (v *validator) validateRecord(spec *typeSpec, rec lkal.Record, path []string) {
-	present := make(map[string]bool, len(rec.Fields))
+	present := make(map[string]lkal.Value, len(rec.Fields))
 	for _, f := range rec.Fields {
-		present[f.Key] = true
+		present[f.Key] = f.Value
+	}
+	chain, unresolvedVS := resolveVariantChain(spec, present)
+
+	var allowedFields []string
+	getAllowedFields := func() []string {
+		if len(chain) == 0 {
+			return spec.fieldOrder
+		}
+		if allowedFields != nil {
+			return allowedFields
+		}
+		n := len(spec.fieldOrder)
+		for _, av := range chain {
+			n += len(av.chosen.fieldOrder)
+		}
+		allowedFields = make([]string, 0, n)
+		allowedFields = append(allowedFields, spec.fieldOrder...)
+		for _, av := range chain {
+			allowedFields = append(allowedFields, av.chosen.fieldOrder...)
+		}
+		return allowedFields
+	}
+
+	for _, f := range rec.Fields {
 		childPath := appendSeg(path, f.Key)
-		if fs, declared := spec.fields[f.Key]; declared {
+		if fs, declared := lookupEffectiveField(spec, chain, f.Key); declared {
 			v.validateNode(fs.spec, f.Value, childPath, -1)
 			continue
 		}
 		if spec.reserved[f.Key] {
 			v.addErr(v.locate(childPath).Key, childPath, "L503", fmt.Sprintf("field %s is reserved", quoteString(f.Key)))
-		} else if !spec.open {
-			v.addErr(v.locate(childPath).Key, childPath, "L503", unknownFieldHint(f.Key, spec.fieldOrder))
+			continue
+		}
+		if unresolvedVS != nil && unresolvedVS.allFieldNames[f.Key] {
+			continue
+		}
+		disallowed := false
+		for i := len(chain) - 1; i >= 0; i-- {
+			av := chain[i]
+			if av.vs.allFieldNames[f.Key] {
+				hint := fmt.Sprintf("field %s is not allowed when %s is .%s", quoteString(f.Key), formatKey(av.vs.discField), av.tag)
+				v.addErr(v.locate(childPath).Key, childPath, "L503", hint)
+				disallowed = true
+				break
+			}
+		}
+		if disallowed {
+			continue
+		}
+		if !spec.open {
+			v.addErr(v.locate(childPath).Key, childPath, "L503", unknownFieldHint(f.Key, getAllowedFields()))
 		}
 	}
+
 	var (
 		parentKeyPos lkal.Pos
 		parentLoced  bool
 	)
-	for _, name := range spec.fieldOrder {
-		fs := spec.fields[name]
-		if fs.required && !present[name] {
-			if !parentLoced {
-				parentKeyPos = v.locate(path).Key
-				parentLoced = true
+	getParentKeyPos := func() lkal.Pos {
+		if !parentLoced {
+			parentKeyPos = v.locate(path).Key
+			parentLoced = true
+		}
+		return parentKeyPos
+	}
+	checkRequired := func(fields map[string]*fieldSpec, order []string) {
+		for _, name := range order {
+			fs := fields[name]
+			if _, ok := present[name]; fs.required && !ok {
+				missingPath := appendSeg(path, name)
+				v.addErr(getParentKeyPos(), missingPath, "L502", "add "+formatKey(name))
 			}
-			missingPath := appendSeg(path, name)
-			v.addErr(parentKeyPos, missingPath, "L502", "add "+formatKey(name))
 		}
 	}
+	checkRequired(spec.fields, spec.fieldOrder)
+	for _, av := range chain {
+		checkRequired(av.chosen.fields, av.chosen.fieldOrder)
+	}
+	if !spec.groups.empty() {
+		v.validateFieldGroups(spec.groups, present, path, getParentKeyPos)
+	}
+	for _, av := range chain {
+		if !av.chosen.groups.empty() {
+			v.validateFieldGroups(av.chosen.groups, present, path, getParentKeyPos)
+		}
+	}
+	if len(spec.keyRefs) > 0 {
+		v.validateKeyRefs(spec.keyRefs, rec, path)
+	}
+}
+
+func (v *validator) validateKeyRefs(keyRefs []keyRefSpec, rec lkal.Record, basePath []string) {
+	for i := range keyRefs {
+		kr := &keyRefs[i]
+		targetRec, ok, mistyped := walkKeyRefTo(rec, kr.to)
+		if mistyped {
+			continue
+		}
+		var (
+			keySet     map[string]bool
+			targetKeys []string
+		)
+		if ok && len(targetRec.Fields) > 0 {
+			keySet = make(map[string]bool, len(targetRec.Fields))
+			if len(targetRec.Fields) <= maxKeyRefSuggestEntries {
+				targetKeys = make([]string, 0, len(targetRec.Fields))
+			}
+			for _, f := range targetRec.Fields {
+				keySet[f.Key] = true
+				if targetKeys != nil {
+					targetKeys = append(targetKeys, f.Key)
+				}
+			}
+		}
+		v.walkKeyRefFrom(kr, rec, basePath, 0, keySet, targetKeys)
+	}
+}
+
+func walkKeyRefTo(rec lkal.Record, segs []string) (target lkal.Record, found, mistyped bool) {
+	cur := rec
+	for _, seg := range segs {
+		val, ok := findField(cur, seg)
+		if !ok {
+			return lkal.Record{}, false, false
+		}
+		next, isRec := val.(lkal.Record)
+		if !isRec {
+			return lkal.Record{}, false, true
+		}
+		cur = next
+	}
+	return cur, true, false
+}
+
+func (v *validator) walkKeyRefFrom(kr *keyRefSpec, val lkal.Value, curPath []string, idx int, keySet map[string]bool, targetKeys []string) {
+	if idx == len(kr.from) {
+		if kr.fromIsList {
+			lst, ok := val.(lkal.List)
+			if !ok {
+				return
+			}
+			prevCache := v.listCache
+			var cache listLocCache
+			v.listCache = &cache
+			for i, el := range lst {
+				s, isStr := el.(lkal.String)
+				if !isStr {
+					continue
+				}
+				if !keySet[string(s)] {
+					v.addNodeErr(curPath, i, "L512", keyRefHint(string(s), targetKeys, kr.toRaw))
+				}
+			}
+			v.listCache = prevCache
+			return
+		}
+		s, ok := val.(lkal.String)
+		if !ok {
+			return
+		}
+		if !keySet[string(s)] {
+			v.addNodeErr(curPath, -1, "L512", keyRefHint(string(s), targetKeys, kr.toRaw))
+		}
+		return
+	}
+
+	rec, isRec := val.(lkal.Record)
+	if !isRec {
+		return
+	}
+	seg := kr.from[idx]
+	if seg.wildcard {
+		for _, entry := range rec.Fields {
+			v.walkKeyRefFrom(kr, entry.Value, appendSeg(curPath, entry.Key), idx+1, keySet, targetKeys)
+		}
+		return
+	}
+	child, ok := findField(rec, seg.name)
+	if !ok {
+		return
+	}
+	v.walkKeyRefFrom(kr, child, appendSeg(curPath, seg.name), idx+1, keySet, targetKeys)
+}
+
+func (v *validator) validateFieldGroups(fg *fieldGroups, present map[string]lkal.Value, path []string, getParentKeyPos func() lkal.Pos) {
+	for _, members := range fg.atLeastOne {
+		found := false
+		for _, name := range members {
+			if _, ok := present[name]; ok {
+				found = true
+				break
+			}
+		}
+		if !found {
+			missingPath := appendSeg(path, members[0])
+			v.addErr(getParentKeyPos(), missingPath, "L502", "add at least one of "+formatKeyList(members))
+		}
+	}
+
+	for _, members := range fg.atMostOne {
+		kept := ""
+		hasKept := false
+		for _, name := range members {
+			if _, ok := present[name]; !ok {
+				continue
+			}
+			if !hasKept {
+				kept = name
+				hasKept = true
+				continue
+			}
+			memberPath := appendSeg(path, name)
+			v.addErr(v.locate(memberPath).Key, memberPath, "L511", "cannot be combined with "+formatKey(kept))
+		}
+	}
+
+	for i := range fg.nonDecreasing {
+		g := &fg.nonDecreasing[i]
+		var (
+			hasPrev  bool
+			prevName string
+			prevVal  lkal.Value
+			prevOrd  orderedVal
+		)
+		for j, name := range g.fields {
+			val, ok := present[name]
+			if !ok {
+				continue
+			}
+			ord, ok := g.extractOrdered(j, val)
+			if !ok {
+				continue
+			}
+			if hasPrev && !orderedLessOrEqual(prevOrd, ord) {
+				memberPath := appendSeg(path, name)
+				v.addErr(posOrKey(v.locate(memberPath)), memberPath, "L504",
+					fmt.Sprintf("must be >= %s (%s)", formatKey(prevName), formatCanonicalValue(prevVal)))
+			}
+			prevName, prevVal, prevOrd, hasPrev = name, val, ord, true
+		}
+	}
+}
+
+func formatKeyList(names []string) string {
+	parts := make([]string, len(names))
+	for i, name := range names {
+		parts[i] = formatKey(name)
+	}
+	return strings.Join(parts, ", ")
 }
 
 func (v *validator) validateMap(spec *typeSpec, rec lkal.Record, path []string) {

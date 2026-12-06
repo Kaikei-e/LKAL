@@ -31,7 +31,7 @@ service "web" {
 }
 ```
 
-このリポジトリは LKAL の Go リファレンス実装（意味規則の検査を含むパーサー、正準フォーマッタ、LKAL-JSON 変換、パス操作、v0.2 スキーマ検証パッケージ `github.com/Kaikei-e/LKAL/schema`、および `lkal` コマンド）を提供します。標準ライブラリのみで実装されています。仕様は **ドラフト v0.2**（コア文書構文 `@lkal "0.1"`、スキーマ言語 `lkal-schema = "0.2"`）であり、変更される可能性があります。
+このリポジトリは LKAL の Go リファレンス実装（意味規則の検査を含むパーサー、正準フォーマッタ、LKAL-JSON 変換、パス操作、スキーマ検証パッケージ `github.com/Kaikei-e/LKAL/schema`、および `lkal` コマンド）を提供します。標準ライブラリのみで実装されています。仕様は **ドラフト v0.3**（コア文書構文 `@lkal "0.1"`、スキーマ言語 `lkal-schema = "0.2"`・`"0.3"`、未リリース）であり、変更される可能性があります。
 
 ## 値の型
 
@@ -87,7 +87,7 @@ bad.lkal:2:12: L102 bare word in value position
 | `L201`–`L207` | 意味規則 | 重複キーまたは経路衝突（`L201`）、型の混在リスト（`L204`）、`$` で始まるキー・ラベル（`L205`）、未対応の版（`L207`） |
 | `L301`–`L305` | LKAL-JSON | 不正な JSON（`L301`）、`null`（`L302`）、指数表記（`L303`）、非スカラーのリスト要素（`L304`）、不正な `$enum` / `$qty` / `$ref` タグ（`L305`） |
 | `L401`–`L403` | パス・値操作 | 不正なパス（`L401`）、存在しないパス（`L402`）、`Set`・`ValidateValue`・`Complete` に渡した不正な `Value`（`L403`） |
-| `L501`–`L510` | スキーマ検証 | 型の不一致（`L501`）、必須フィールド欠落（`L502`）、未知・予約済みフィールド（`L503`）、範囲外の値（`L504`）、正規表現の不一致（`L505`）、許可されていない値（`L506`）、許可されていない単位（`L507`）、許可されていない参照先（`L508`）、重複した値（`L509`）、不正なマップキー（`L510`） |
+| `L501`–`L512` | スキーマ検証 | 型の不一致（`L501`）、必須フィールド欠落（`L502`）、未知・予約済みフィールド（`L503`）、範囲外の値（`L504`）、正規表現の不一致（`L505`）、許可されていない値（`L506`）、許可されていない単位（`L507`）、許可されていない参照先（`L508`）、重複した値（`L509`）、不正なマップキー（`L510`）、競合するフィールド（`L511`）、未解決のキー参照（`L512`） |
 | `L601`–`L607` | スキーマ定義 | 不正なスキーマ構造（`L601`）、未定義の参照先（`L602`）、定義の循環（`L603`）、不正な正規表現（`L604`）、デフォルト値の型・制約違反（`L605`）、矛盾する制約（`L606`）、未対応のスキーマ版（`L607`） |
 
 残りのコア API はパース済みの `*lkal.File` または `lkal.Value` に対して動作します。
@@ -105,15 +105,68 @@ bad.lkal:2:12: L102 bare word in value position
 
 ### スキーマ検証（`github.com/Kaikei-e/LKAL/schema`）
 
-スキーマは通常の `@lkal "0.1"` 文書（`lkal-schema = "0.2"`、`root { … }`、任意の `def "<name>" { … }`）として記述し、独立した `schema` サブパッケージでコンパイル・検証します。
+スキーマは通常の `@lkal "0.1"` 文書（`lkal-schema = "0.2"` または `"0.3"`、`root { … }`、任意の `def "<name>" { … }`）として記述し、独立した `schema` サブパッケージでコンパイル・検証します。スキーマ言語 `"0.3"` は `"0.2"` の上位集合です。使えるキーワードの集合は版ごとに固定されており（`"0.2"` のスキーマで 0.3 のキーワードを使うと `L601` になります）、各版はそれぞれの埋め込みメタスキーマ（`"0.2"` は凍結された `schema/meta.lkal`、`"0.3"` は `schema/meta-0.3.lkal`）で検証されます。
 
 | 関数 | 用途 |
 | --- | --- |
-| `schema.Compile(name, src)`, `schema.CompileFile(f)` | スキーマをメタスキーマ `meta.lkal` で検証し、不変な `*schema.Schema` にコンパイルする（`L601`–`L607`） |
+| `schema.Compile(name, src)`, `schema.CompileFile(f)` | スキーマを各版の埋め込みメタスキーマ（`schema/meta.lkal` または `schema/meta-0.3.lkal`）で検証し、不変な `*schema.Schema` にコンパイルする（`L601`–`L607`） |
 | `s.ID()`, `s.Version()` | スキーマ先頭に宣言された `id` と `version` メタデータの取得 |
-| `s.Validate(f)`, `s.ValidateValue(v)` | `*lkal.File`（ソース位置および `Error.Path` 付き）または任意の `lkal.Value` を検証する（`L501`–`L510`）。`ValidateValue` と `Complete` は、値が LKAL の構造規則を破るとき（重複キー、混合リスト、1000 段を超える入れ子、`Set` と同じケース）`L403` を返す |
+| `s.Validate(f)`, `s.ValidateValue(v)` | `*lkal.File`（ソース位置および `Error.Path` 付き）または任意の `lkal.Value` を検証する（`L501`–`L512`）。`ValidateValue` と `Complete` は、値が LKAL の構造規則を破るとき（重複キー、混合リスト、1000 段を超える入れ子、`Set` と同じケース）`L403` を返す |
 | `s.Default(path)` | スキーマ上の `/` パスに宣言された `default` 値（`lkal.Value`）を取得する |
 | `s.Complete(v)` | 親の `Record` がすでに存在する場合に限り、省略された任意フィールドへ宣言的 `default` を補完した新しい `lkal.Value` を返す（冪等・非破壊） |
+
+#### スキーマ言語 0.3
+
+| 追加機能 | 振る舞い | 検証コード |
+| --- | --- | --- |
+| `min-exclusive`, `max-exclusive` | `.int`・`.decimal`・`.quantity` の排他的な下限・上限（同じ側の `min`/`max` とは併記不可） | `L504` |
+| `unit-scales` と量の `min`/`max`/`min-exclusive`/`max-exclusive` | `units` に代わる単位と換算係数の表（`units` と併記不可）。`数値部 × 係数` の厳密な有理数比較で量の上下限を検査する。コア言語は単位を換算せず、`Equal(1024Mi, 1Gi)` は `false` のまま | `L507`（許可外の単位）、`L504`（範囲外） |
+| `discriminator`, `variant` | 必須の単一型 `.enum` フィールドで網羅的な `variant` ブロックを選択する（入れ子可）。選ばれなかった `variant` のみに属するフィールドは、`open = true` のレコードでも拒否される | `L502`（必須フィールド欠落）、`L503`（非選択 `variant` のフィールド） |
+| `at-least-one`, `at-most-one`, `non-decreasing` | レコードや `variant` 上の 2 つ以上の兄弟フィールド名を並べた制約（`non-decreasing` は存在する数値または同一 `unit-scales` の量を比較） | `L502`（`at-least-one`）、`L511`（`at-most-one`）、`L504`（`non-decreasing`） |
+| `key-ref` | 宣言元レコードから下向きにたどる `from`/`to` パス（`*` は `.map` の全エントリを表し、`from` は `.string` または `.string` の `.list`、`to` は `*` なしの `.map` が終点） | `L512` |
+
+```lkal
+@lkal "0.1"
+
+lkal-schema = "0.3"
+
+def "memory" {
+  type = .quantity
+  unit-scales { Mi = 1, Gi = 1024 }
+  min = 64Mi
+  max = 512Gi
+}
+
+root {
+  field "claim" {
+    type = .record
+    discriminator = "mode"
+    field "weight" { type = .decimal, min-exclusive = 0, max = 1 }
+    field "min" { use = &def/memory }
+    field "max" { use = &def/memory }
+    field "mode" { type = .enum, required = true, values = [.exclusive, .shared] }
+    variant "exclusive" {}
+    variant "shared" {
+      field "max-tenants" { type = .int, required = true, min = 2 }
+    }
+    at-least-one "bound" = ["min", "max"]
+    non-decreasing "order" = ["min", "max"]
+  }
+}
+```
+
+上記のスキーマに対する診断の例:
+
+```text
+claim.lkal:5:9: L504 value out of range
+  path: claim/max
+  hint: must be >= min (4Gi)
+claim.lkal:7:3: L503 unknown field
+  path: claim/max-tenants
+  hint: field "max-tenants" is not allowed when mode is .exclusive
+```
+
+`discriminator`/`variant` を持つレコードでは、`Complete` は本体のフィールドと選択された `variant` の `default` のみを補完し（選ばれなかった `variant` には注入しません）、`Default(path)` は本体のフィールドだけをたどります（`variant` 内のフィールドを通るパスには `(nil, false)` を返します）。また、`non-decreasing` の要素に `default` があるときは `Validate(v)` が成功しても `Validate(Complete(v))` が成功するとは限らないため、補完後の値を使う場合は `Complete` の後に検証してください。
 
 ## コマンド
 

@@ -2,6 +2,34 @@
 
 このファイルは利用者向けの変更履歴です。日付の無い版は、まだタグを打っていません。
 
+## 0.3.0
+
+まだリリースしていません。タグ `v0.3.0` は [`docs/RELEASING.md`](docs/RELEASING.md) の手順で作ります。
+
+### 追加
+
+- スキーマ言語 `"0.3"`（`lkal-schema = "0.3"`）と自己記述メタスキーマ `schema/meta-0.3.lkal`（`lkal:meta/0.3`）。
+- 9 つのキーワード: `min-exclusive`、`max-exclusive`、`unit-scales`、`discriminator`、`variant`、`at-least-one`、`at-most-one`、`non-decreasing`、`key-ref`。
+- `.quantity` の `min`・`max`・`min-exclusive`・`max-exclusive` 境界（`unit-scales` による有理数の厳密比較）。
+- 検証エラーコード `L511`（`conflicting fields`）と `L512`（`unresolved key reference`）。
+
+### 変更
+
+- `L607` の hint を `this implementation accepts "0.2" and "0.3"` に変更した。
+- `lkal-schema = "0.2"` のスキーマで 0.3 のキーワードを使ったときの `L601` の hint を `<keyword> requires lkal-schema = "0.3"` にした。0.3 でもその位置に書けないキーワードでは、従来の未知フィールドの hint のままにする。
+
+### 互換性
+
+- `lkal-schema = "0.2"` のスキーマは、上記の 2 つの hint を除いて v0.2.0 と同一に動作する。`schema/meta.lkal` は 1 バイトも変更していない（凍結）。
+- 0.3 は 0.2 の上位集合であり、コンパイルできる 0.2 のスキーマの `lkal-schema` を `"0.3"` に書き換えてもコンパイル結果と検証結果は変わらない。
+- Go の公開 API は変更していない（新たにエクスポートした識別子はない）。データ文書も `@lkal "0.1"` のままである。
+
+### 既知の制限
+
+- `.int` に `min-exclusive = 1, max-exclusive = 2` のように整数を含まない区間を書いても、空区間の判定は有理数上で行うためコンパイル時には検出しない。
+- `.map` の複合キーによる `unique-by`、厳密に増加する順序（`<`）のフィールド群制約、文字列の順序比較、および文書をまたぐキー参照は提供しない。
+- `default` 展開の循環検査は選択されるバリアントにかかわらず全バリアントのフィールドを辿るため、選択されたバリアント経由では停止する `default` であっても型が循環していれば `L606` で拒否する。
+
 ## 0.2.0
 
 まだリリースしていません。タグ `v0.2.0` は [`docs/RELEASING.md`](docs/RELEASING.md) の手順で作ります。

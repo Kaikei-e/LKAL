@@ -24,6 +24,8 @@ var errorMessages = map[string]string{
 	"L508": "reference target not allowed",
 	"L509": "duplicate value",
 	"L510": "invalid map key",
+	"L511": "conflicting fields",
+	"L512": "unresolved key reference",
 	"L601": "invalid schema",
 	"L602": "unresolved definition",
 	"L603": "definition cycle",
@@ -175,7 +177,12 @@ func joinOr(parts []string) string {
 }
 
 func runeLevenshtein(a, b string) int {
-	ra, rb := []rune(a), []rune(b)
+	return runeLevenshteinMax2([]rune(a), []rune(b))
+}
+
+// runeLevenshteinMax2 returns the exact rune edit distance when it is <= 2,
+// and 3 otherwise, by evaluating only the diagonal band |i - j| <= 2.
+func runeLevenshteinMax2(ra, rb []rune) int {
 	na, nb := len(ra), len(rb)
 	diff := na - nb
 	if diff < 0 {
@@ -190,30 +197,38 @@ func runeLevenshtein(a, b string) int {
 	if nb == 0 {
 		return na
 	}
-	prev := make([]int, nb+1)
-	curr := make([]int, nb+1)
-	for j := 0; j <= nb; j++ {
-		prev[j] = j
-	}
+	prev := [5]int{3, 3, 0, 1, 2}
 	for i := 1; i <= na; i++ {
-		curr[0] = i
-		rowMin := curr[0]
-		for j := 1; j <= nb; j++ {
+		var curr [5]int
+		rowMin := 3
+		for k := 0; k < 5; k++ {
+			j := i + k - 2
+			if j < 0 || j > nb {
+				curr[k] = 3
+				continue
+			}
+			if j == 0 {
+				curr[k] = i
+				if i < rowMin {
+					rowMin = i
+				}
+				continue
+			}
 			cost := 1
 			if ra[i-1] == rb[j-1] {
 				cost = 0
 			}
-			del := prev[j] + 1
-			ins := curr[j-1] + 1
-			sub := prev[j-1] + cost
-			m := del
-			if ins < m {
-				m = ins
+			m := prev[k] + cost
+			if k < 4 && prev[k+1]+1 < m {
+				m = prev[k+1] + 1
 			}
-			if sub < m {
-				m = sub
+			if k > 0 && curr[k-1]+1 < m {
+				m = curr[k-1] + 1
 			}
-			curr[j] = m
+			if m > 3 {
+				m = 3
+			}
+			curr[k] = m
 			if m < rowMin {
 				rowMin = m
 			}
@@ -221,30 +236,55 @@ func runeLevenshtein(a, b string) int {
 		if rowMin > 2 {
 			return 3
 		}
-		prev, curr = curr, prev
+		prev = curr
 	}
-	return prev[nb]
+	return prev[nb-na+2]
 }
 
-func unknownFieldHint(key string, declared []string) string {
-	if len(declared) == 0 {
-		return "no fields are allowed"
-	}
+const maxKeyRefSuggestEntries = 256
+
+func closestCandidate(key string, candidates []string) (string, bool) {
 	keyLen := utf8.RuneCountInString(key)
+	var keyRunes, candRunes []rune
 	bestDist := 3
 	best := ""
-	for _, cand := range declared {
-		diff := keyLen - utf8.RuneCountInString(cand)
-		if diff < -2 || diff > 2 {
+	for _, cand := range candidates {
+		if len(cand) < keyLen-2 {
 			continue
 		}
-		d := runeLevenshtein(key, cand)
+		if candRunes == nil {
+			keyRunes = []rune(key)
+			candRunes = make([]rune, 0, keyLen+2)
+		}
+		candRunes = candRunes[:0]
+		tooLong := false
+		for _, r := range cand {
+			if len(candRunes) >= keyLen+2 {
+				tooLong = true
+				break
+			}
+			candRunes = append(candRunes, r)
+		}
+		if tooLong || keyLen-len(candRunes) > 2 {
+			continue
+		}
+		d := runeLevenshteinMax2(keyRunes, candRunes)
 		if d < bestDist || (d == bestDist && cand < best) {
 			bestDist = d
 			best = cand
 		}
 	}
 	if bestDist <= 2 {
+		return best, true
+	}
+	return "", false
+}
+
+func unknownFieldHint(key string, declared []string) string {
+	if len(declared) == 0 {
+		return "no fields are allowed"
+	}
+	if best, ok := closestCandidate(key, declared); ok {
 		return "did you mean " + quoteString(best) + "?"
 	}
 	allowed := make([]string, len(declared))
@@ -252,4 +292,13 @@ func unknownFieldHint(key string, declared []string) string {
 		allowed[i] = formatKey(name)
 	}
 	return "allowed fields: " + strings.Join(allowed, ", ")
+}
+
+func keyRefHint(val string, targetKeys []string, toRaw string) string {
+	if len(targetKeys) > 0 && len(targetKeys) <= maxKeyRefSuggestEntries {
+		if best, ok := closestCandidate(val, targetKeys); ok {
+			return "did you mean " + quoteString(best) + "?"
+		}
+	}
+	return "no entry " + quoteString(val) + " in " + toRaw
 }
