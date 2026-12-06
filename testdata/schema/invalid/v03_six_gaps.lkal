@@ -1,0 +1,62 @@
+@lkal "0.1"
+
+pool "gpu-a" {
+  capacity = 8Ti
+}
+
+claim "low-mem" {
+  pool = "gpu-a"
+  memory {
+    min = 0Mi
+  }
+  allocation {
+    mode = .dedicated
+  }
+}
+
+claim "wrong-variant" {
+  pool = "gpu-a"
+  memory {
+    min = 1Gi
+  }
+  allocation {
+    mode = .dedicated
+    max-tenants = 4
+  }
+}
+
+claim "inverted-range" {
+  pool = "gpu-a"
+  memory {
+    min = 80Gi
+    max = 40Gi
+  }
+  allocation {
+    mode = .dedicated
+  }
+}
+
+claim "empty-range" {
+  pool = "gpu-a"
+  memory {}
+  allocation {
+    mode = .dedicated
+  }
+}
+
+claim "zero-weight" {
+  pool = "gpu-a"
+  weight = 0.0
+  memory {
+    min = 1Gi
+  }
+  allocation {
+    mode = .dedicated
+  }
+}
+
+group "mesh" {
+  link "fabric" {
+    members = ["low-mem", "ghost-claim"]
+  }
+}

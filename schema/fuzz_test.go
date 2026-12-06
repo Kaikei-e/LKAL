@@ -28,7 +28,7 @@ func fuzzSchemaIsCompileCode(code string) bool {
 
 func fuzzSchemaIsValidateCode(code string) bool {
 	switch code {
-	case "L501", "L502", "L503", "L504", "L505", "L506", "L507", "L508", "L509", "L510":
+	case "L501", "L502", "L503", "L504", "L505", "L506", "L507", "L508", "L509", "L510", "L511", "L512":
 		return true
 	default:
 		return false
@@ -516,6 +516,7 @@ func FuzzValidate(f *testing.F) {
 	devSchema := fuzzLoadFixedSchema(f, "dev")
 	envSchema := fuzzLoadFixedSchema(f, "envelope")
 	svcSchema := fuzzLoadFixedSchema(f, "service_full")
+	v03ResSchema := fuzzLoadFixedSchema(f, "v03_resources")
 	fixedSchemas := []struct {
 		name   string
 		schema *Schema
@@ -523,6 +524,7 @@ func FuzzValidate(f *testing.F) {
 		{"dev", devSchema},
 		{"envelope", envSchema},
 		{"service_full", svcSchema},
+		{"v03_resources", v03ResSchema},
 	}
 
 	extraSeeds := [][]byte{

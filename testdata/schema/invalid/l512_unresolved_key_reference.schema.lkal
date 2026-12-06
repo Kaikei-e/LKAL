@@ -1,0 +1,15 @@
+@lkal "0.1"
+
+lkal-schema = "0.3"
+
+root {
+  field "target" {
+    type = .map
+    value {
+      type = .record
+      field "kind" { type = .string }
+    }
+  }
+  field "ref" { type = .string }
+  key-ref "target-ref" { from = "ref", to = "target" }
+}

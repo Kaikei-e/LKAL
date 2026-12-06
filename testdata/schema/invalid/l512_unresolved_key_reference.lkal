@@ -1,0 +1,7 @@
+@lkal "0.1"
+
+target "alpha" {
+  kind = "gpu"
+}
+
+ref = "alhpa"

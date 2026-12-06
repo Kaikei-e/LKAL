@@ -12,6 +12,32 @@ import (
 
 const maxBlockDepth = 1000
 
+func walkSpecPath(root *typeSpec, segs []string, checkMapKey bool) *typeSpec {
+	cur := root
+	for _, seg := range segs {
+		cur = cur.deref()
+		if cur == nil || cur.isUnion {
+			return nil
+		}
+		switch cur.kind {
+		case kindRecord:
+			fs := cur.fields[seg]
+			if fs == nil {
+				return nil
+			}
+			cur = fs.spec
+		case kindMap:
+			if checkMapKey && cur.mapKey != nil && !cur.mapKey.matches(seg) {
+				return nil
+			}
+			cur = cur.mapValue
+		default:
+			return nil
+		}
+	}
+	return cur.deref()
+}
+
 // Default returns a deep-cloned copy of the declarative default value declared
 // at path, or (nil, false) if path is malformed or does not resolve to a record
 // field with a default.
@@ -23,40 +49,15 @@ func (s *Schema) Default(path string) (lkal.Value, bool) {
 	if !ok || len(segs) == 0 {
 		return nil, false
 	}
-
-	cur := s.root
-	for i, seg := range segs {
-		cur = cur.deref()
-		if cur == nil || cur.isUnion {
-			return nil, false
-		}
-		isLast := i == len(segs)-1
-		switch cur.kind {
-		case kindRecord:
-			fs := cur.fields[seg]
-			if fs == nil {
-				return nil, false
-			}
-			if isLast {
-				if !fs.hasDefault {
-					return nil, false
-				}
-				return normalizeAndClone(fs.defVal), true
-			}
-			cur = fs.spec
-		case kindMap:
-			if isLast {
-				return nil, false
-			}
-			if cur.mapKey != nil && !cur.mapKey.matches(seg) {
-				return nil, false
-			}
-			cur = cur.mapValue
-		default:
-			return nil, false
-		}
+	parent := walkSpecPath(s.root, segs[:len(segs)-1], true)
+	if parent == nil || parent.isUnion || parent.kind != kindRecord {
+		return nil, false
 	}
-	return nil, false
+	fs := parent.fields[segs[len(segs)-1]]
+	if fs == nil || !fs.hasDefault {
+		return nil, false
+	}
+	return normalizeAndClone(fs.defVal), true
 }
 
 // Complete returns a deep-cloned, normalized copy of v with missing optional
@@ -108,15 +109,18 @@ func completeNode(spec *typeSpec, v lkal.Value, depth int, fromDefault bool) (lk
 
 	switch spec.kind {
 	case kindRecord:
-		present := make(map[string]bool, len(rec.Fields))
 		var outFields []lkal.Field
 		if len(rec.Fields) > 0 {
 			outFields = make([]lkal.Field, 0, len(rec.Fields))
 		}
+		present := make(map[string]lkal.Value, len(rec.Fields))
 		for _, f := range rec.Fields {
-			present[f.Key] = true
+			present[f.Key] = f.Value
+		}
+		chain, _ := resolveVariantChain(spec, present)
+		for _, f := range rec.Fields {
 			var childSpec *typeSpec
-			if fs, ok := spec.fields[f.Key]; ok {
+			if fs, ok := lookupEffectiveField(spec, chain, f.Key); ok {
 				childSpec = fs.spec
 			}
 			cv, hint := completeNode(childSpec, f.Value, depth+1, fromDefault)
@@ -125,14 +129,25 @@ func completeNode(spec *typeSpec, v lkal.Value, depth int, fromDefault bool) (lk
 			}
 			outFields = append(outFields, lkal.Field{Key: f.Key, Value: cv})
 		}
-		for _, name := range spec.fieldOrder {
-			fs := spec.fields[name]
-			if !present[name] && fs.hasDefault {
-				cv, hint := completeNode(fs.spec, fs.defVal, depth+1, true)
-				if hint != "" {
-					return nil, hint
+		addDefaults := func(fields map[string]*fieldSpec, order []string) string {
+			for _, name := range order {
+				fs := fields[name]
+				if _, ok := present[name]; !ok && fs.hasDefault {
+					cv, hint := completeNode(fs.spec, fs.defVal, depth+1, true)
+					if hint != "" {
+						return hint
+					}
+					outFields = append(outFields, lkal.Field{Key: name, Value: cv})
 				}
-				outFields = append(outFields, lkal.Field{Key: name, Value: cv})
+			}
+			return ""
+		}
+		if hint := addDefaults(spec.fields, spec.fieldOrder); hint != "" {
+			return nil, hint
+		}
+		for _, av := range chain {
+			if hint := addDefaults(av.chosen.fields, av.chosen.fieldOrder); hint != "" {
+				return nil, hint
 			}
 		}
 		return lkal.Record{Fields: outFields}, ""
@@ -221,6 +236,47 @@ func parsePath(s string) ([]string, bool) {
 				i++
 			}
 			segs = append(segs, s[start:i])
+		} else {
+			return nil, false
+		}
+
+		if i == len(s) {
+			return segs, true
+		}
+		if s[i] == '/' {
+			i++
+			continue
+		}
+		return nil, false
+	}
+}
+
+func parseKeyRefPath(s string) ([]keyRefSeg, bool) {
+	if s == "" {
+		return nil, false
+	}
+	var segs []keyRefSeg
+	i := 0
+	for {
+		if i >= len(s) {
+			return nil, false
+		}
+		if s[i] == '"' {
+			seg, next, ok := scanQuotedSegment(s, i)
+			if !ok {
+				return nil, false
+			}
+			segs = append(segs, keyRefSeg{name: seg})
+			i = next
+		} else if s[i] == '*' {
+			segs = append(segs, keyRefSeg{wildcard: true})
+			i++
+		} else if isRefSegmentChar(s[i]) {
+			start := i
+			for i < len(s) && isRefSegmentChar(s[i]) {
+				i++
+			}
+			segs = append(segs, keyRefSeg{name: s[start:i]})
 		} else {
 			return nil, false
 		}

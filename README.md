@@ -31,7 +31,7 @@ service "web" {
 }
 ```
 
-This repository holds the Go reference implementation: a parser with semantic validation, the canonical formatter, LKAL-JSON conversion, path operations, the v0.2 schema validator (`github.com/Kaikei-e/LKAL/schema`), and the `lkal` command. It uses only the standard library. The format is at **draft v0.2** (core document syntax `@lkal "0.1"`, schema language `lkal-schema = "0.2"`) and may change.
+This repository holds the Go reference implementation: a parser with semantic validation, the canonical formatter, LKAL-JSON conversion, path operations, the schema validator (`github.com/Kaikei-e/LKAL/schema`), and the `lkal` command. It uses only the standard library. The format is at **draft v0.3** (core document syntax `@lkal "0.1"`, schema language `lkal-schema = "0.2"` and `"0.3"`, not yet released) and may change.
 
 ## Values
 
@@ -87,7 +87,7 @@ Error codes are grouped by stage:
 | `L201`–`L207` | Semantic | duplicate key or conflicting path (`L201`), mixed-type list (`L204`), `$`-prefixed key or label (`L205`), unsupported version (`L207`) |
 | `L301`–`L305` | LKAL-JSON | invalid JSON (`L301`), `null` (`L302`), exponent notation (`L303`), non-scalar list element (`L304`), malformed `$enum` / `$qty` / `$ref` tag (`L305`) |
 | `L401`–`L403` | Path / Value | malformed path (`L401`), path not found (`L402`), invalid `Value` for `Set`, `ValidateValue`, or `Complete` (`L403`) |
-| `L501`–`L510` | Schema Validation | type mismatch (`L501`), missing required field (`L502`), unknown or reserved field (`L503`), value out of range (`L504`), pattern mismatch (`L505`), value not allowed (`L506`), unit not allowed (`L507`), reference target not allowed (`L508`), duplicate value (`L509`), invalid map key (`L510`) |
+| `L501`–`L512` | Schema Validation | type mismatch (`L501`), missing required field (`L502`), unknown or reserved field (`L503`), value out of range (`L504`), pattern mismatch (`L505`), value not allowed (`L506`), unit not allowed (`L507`), reference target not allowed (`L508`), duplicate value (`L509`), invalid map key (`L510`), conflicting fields (`L511`), unresolved key reference (`L512`) |
 | `L601`–`L607` | Schema Compile | invalid schema (`L601`), unresolved definition (`L602`), definition cycle (`L603`), invalid pattern (`L604`), default does not match its type (`L605`), conflicting constraints (`L606`), unsupported schema version (`L607`) |
 
 The rest of the core API works on a parsed `*lkal.File` or `lkal.Value`:
@@ -105,15 +105,68 @@ The rest of the core API works on a parsed `*lkal.File` or `lkal.Value`:
 
 ### Schema Validation (`github.com/Kaikei-e/LKAL/schema`)
 
-Schemas are `@lkal "0.1"` documents (`lkal-schema = "0.2"`, `root { … }`, optional `def "<name>" { … }`) compiled and validated through the isolated `schema` subpackage:
+Schemas are `@lkal "0.1"` documents (`lkal-schema = "0.2"` or `"0.3"`, `root { … }`, optional `def "<name>" { … }`) compiled and validated through the isolated `schema` subpackage. Schema language `"0.3"` is a superset of `"0.2"`. The keyword set is fixed per version—using a `0.3` keyword in a `"0.2"` schema is `L601`—and each version is validated against its own embedded meta-schema (`schema/meta.lkal` frozen for `"0.2"`, `schema/meta-0.3.lkal` for `"0.3"`):
 
 | Function | Purpose |
 | --- | --- |
-| `schema.Compile(name, src)`, `schema.CompileFile(f)` | Validate a schema against `meta.lkal` and compile it into an immutable `*schema.Schema` (`L601`–`L607`) |
+| `schema.Compile(name, src)`, `schema.CompileFile(f)` | Validate a schema against its version's embedded meta-schema (`schema/meta.lkal` or `schema/meta-0.3.lkal`) and compile it into an immutable `*schema.Schema` (`L601`–`L607`) |
 | `s.ID()`, `s.Version()` | Declared top-level `id` and `version` metadata strings |
-| `s.Validate(f)`, `s.ValidateValue(v)` | Validate a `*lkal.File` (with source positions and `Error.Path`) or an arbitrary `lkal.Value` (`L501`–`L510`). `ValidateValue` and `Complete` return `L403` when the value itself breaks LKAL's structural rules (duplicate keys, mixed lists, nesting over 1000, and the same cases as `Set`) |
+| `s.Validate(f)`, `s.ValidateValue(v)` | Validate a `*lkal.File` (with source positions and `Error.Path`) or an arbitrary `lkal.Value` (`L501`–`L512`). `ValidateValue` and `Complete` return `L403` when the value itself breaks LKAL's structural rules (duplicate keys, mixed lists, nesting over 1000, and the same cases as `Set`) |
 | `s.Default(path)` | Look up the declared default `lkal.Value` for a schema `/` path |
 | `s.Complete(v)` | Return a new `lkal.Value` with missing optional fields populated with their declared defaults when their parent `Record` already exists (idempotent; never mutates `v`) |
+
+#### Schema language 0.3
+
+| Addition | Behavior | Validation code |
+| --- | --- | --- |
+| `min-exclusive`, `max-exclusive` | Exclusive lower/upper bounds on `.int`, `.decimal`, and `.quantity` (cannot pair with `min`/`max` on the same side) | `L504` |
+| `unit-scales` + quantity `min`/`max`/`min-exclusive`/`max-exclusive` | Unit-to-scale table replacing `units` (cannot combine with `units`); compares quantities by exact rational `number × scale`. The core language never converts units, and `Equal(1024Mi, 1Gi)` remains `false` | `L507` (unknown unit), `L504` (bound) |
+| `discriminator`, `variant` | Required single-type `.enum` field selecting exhaustive `variant` blocks (may nest); fields belonging only to another variant are rejected even in `open = true` records | `L502` (missing required variant field), `L503` (unselected variant field) |
+| `at-least-one`, `at-most-one`, `non-decreasing` | Named lists of two or more sibling field names on a record or variant (`non-decreasing` compares present numeric or identically scaled quantity fields) | `L502` (`at-least-one`), `L511` (`at-most-one`), `L504` (`non-decreasing`) |
+| `key-ref` | `from`/`to` downward paths from the declaring record (`*` matches every `.map` entry; `from` ends at `.string` or `.list` of `.string`, `to` ends at `.map` without `*`) | `L512` |
+
+```lkal
+@lkal "0.1"
+
+lkal-schema = "0.3"
+
+def "memory" {
+  type = .quantity
+  unit-scales { Mi = 1, Gi = 1024 }
+  min = 64Mi
+  max = 512Gi
+}
+
+root {
+  field "claim" {
+    type = .record
+    discriminator = "mode"
+    field "weight" { type = .decimal, min-exclusive = 0, max = 1 }
+    field "min" { use = &def/memory }
+    field "max" { use = &def/memory }
+    field "mode" { type = .enum, required = true, values = [.exclusive, .shared] }
+    variant "exclusive" {}
+    variant "shared" {
+      field "max-tenants" { type = .int, required = true, min = 2 }
+    }
+    at-least-one "bound" = ["min", "max"]
+    non-decreasing "order" = ["min", "max"]
+  }
+}
+```
+
+Example diagnostics against the schema above:
+
+```text
+claim.lkal:5:9: L504 value out of range
+  path: claim/max
+  hint: must be >= min (4Gi)
+claim.lkal:7:3: L503 unknown field
+  path: claim/max-tenants
+  hint: field "max-tenants" is not allowed when mode is .exclusive
+```
+
+With `discriminator`/`variant`, `Complete` populates defaults only for base fields and the selected variant (never unselected variants), and `Default(path)` traverses base fields only (returning `(nil, false)` through variant fields). When `non-decreasing` members declare defaults, `Validate(v)` passing does not imply `Validate(Complete(v))` passing; callers using completed values should validate after `Complete`.
 
 ## Command
 

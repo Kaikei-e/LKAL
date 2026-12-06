@@ -1981,3 +1981,120 @@ func TestSetWithSchema(t *testing.T) {
 		}
 	})
 }
+
+func TestV03SchemaCLI(t *testing.T) {
+	const schemaK1 = `@lkal "0.1"
+
+lkal-schema = "0.3"
+
+def "request" {
+  type = .record
+  field "kind" { type = .enum, required = true, values = [.gpu, .nic] }
+}
+
+def "topology" {
+  type = .record
+  field "requests" {
+    type = .list
+    required = true
+    min-items = 1
+    unique = true
+    items { type = .string }
+  }
+  field "primary" { type = .string }
+}
+
+root {
+  field "request" {
+    type = .map
+    value { use = &def/request }
+  }
+  field "topology" {
+    type = .map
+    value { use = &def/topology }
+  }
+  key-ref "topology-requests" { from = "topology/*/requests", to = "request" }
+  key-ref "topology-primary" { from = "topology/*/primary", to = "request" }
+}
+`
+	const docA1 = `@lkal "0.1"
+
+request "train-gpu" {
+  kind = .gpu
+}
+
+request "ib-nic" {
+  kind = .nic
+}
+
+topology "gpudirect" {
+  requests = ["train-gpu", "ib-nic"]
+  primary = "ib-nic"
+}
+`
+	const docA2 = `@lkal "0.1"
+
+request "train-gpu" {
+  kind = .gpu
+}
+
+request "ib-nic" {
+  kind = .nic
+}
+
+topology "gpudirect" {
+  requests = ["train-gup", "ib-nic"]
+  primary = "ib-nic"
+}
+`
+
+	dir := t.TempDir()
+	schemaFile := writeTemp(t, dir, "k1.schema.lkal", schemaK1)
+	validDoc := writeTemp(t, dir, "a1.lkal", docA1)
+	badDoc := writeTemp(t, dir, "a2.lkal", docA2)
+
+	t.Run("schema check accepts v0.3 schema", func(t *testing.T) {
+		code, stdout, stderr := execRun(t, []string{"schema", "check", schemaFile})
+		if code != 0 || stdout != "" || stderr != "" {
+			t.Errorf("got code=%d stdout=%q stderr=%q, want 0/\"\"/\"\"", code, stdout, stderr)
+		}
+	})
+
+	t.Run("check --schema reports L512 with did-you-mean hint", func(t *testing.T) {
+		code, stdout, stderr := execRun(t, []string{"check", "--schema", schemaFile, badDoc})
+		if code != 1 || stdout != "" {
+			t.Errorf("got code=%d stdout=%q stderr=%q, want code=1 stdout=\"\"", code, stdout, stderr)
+		}
+		if !strings.Contains(stderr, "L512") || !strings.Contains(stderr, `did you mean "train-gpu"?`) {
+			t.Errorf("stderr missing L512 or suggestion:\n%s", stderr)
+		}
+	})
+
+	t.Run("check --schema --json reports L512 and path", func(t *testing.T) {
+		code, stdout, stderr := execRun(t, []string{"check", "--schema", schemaFile, "--json", badDoc})
+		if code != 1 || stdout != "" {
+			t.Errorf("got code=%d stdout=%q stderr=%q, want code=1 stdout=\"\"", code, stdout, stderr)
+		}
+		if !strings.Contains(stderr, `"code":"L512"`) || !strings.Contains(stderr, `"path":"topology/gpudirect/requests"`) {
+			t.Errorf("stderr missing expected JSON fields:\n%s", stderr)
+		}
+		var raw []map[string]any
+		if err := json.Unmarshal([]byte(stderr), &raw); err != nil {
+			t.Errorf("stderr is not valid JSON: %v\nstderr=%q", err, stderr)
+		}
+	})
+
+	t.Run("set --schema rejects dangling key-ref and leaves file unchanged", func(t *testing.T) {
+		code, stdout, stderr := execRun(t, []string{"set", "--schema", schemaFile, validDoc, "topology/gpudirect/primary", `"ghost"`})
+		if code != 1 || stdout != "" {
+			t.Errorf("got code=%d stdout=%q stderr=%q, want code=1 stdout=\"\"", code, stdout, stderr)
+		}
+		if !strings.Contains(stderr, "L512") {
+			t.Errorf("expected L512 in stderr, got:\n%s", stderr)
+		}
+		data, err := os.ReadFile(validDoc)
+		if err != nil || string(data) != docA1 {
+			t.Errorf("file was modified on validation failure:\ngot:\n%s\nwant:\n%s", string(data), docA1)
+		}
+	})
+}

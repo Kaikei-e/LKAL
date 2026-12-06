@@ -1,0 +1,14 @@
+@lkal "0.1"
+
+lkal-schema = "0.3"
+
+root {
+  field "memory" {
+    type = .quantity
+    units = ["Mi", "Gi"]
+    unit-scales {
+      Mi = 1
+      Gi = 1024
+    }
+  }
+}

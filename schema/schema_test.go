@@ -144,7 +144,7 @@ root {}
 func TestCompileL607UnsupportedSchemaVersion(t *testing.T) {
 	// Unknown version with future keywords must immediately return ONLY L607.
 	src := `@lkal "0.1"
-lkal-schema = "0.3"
+lkal-schema = "0.4"
 future-keyword = "ignored"
 root {
   unknown-root-key = 123
@@ -165,8 +165,8 @@ root {
 	if e.Path != "lkal-schema" {
 		t.Errorf("got Path=%q, want lkal-schema", e.Path)
 	}
-	if e.Hint != `this implementation accepts only "0.2"` {
-		t.Errorf("got Hint=%q, want %q", e.Hint, `this implementation accepts only "0.2"`)
+	if e.Hint != `this implementation accepts "0.2" and "0.3"` {
+		t.Errorf("got Hint=%q, want %q", e.Hint, `this implementation accepts "0.2" and "0.3"`)
 	}
 
 	// Non-string lkal-schema should be L601, not L607.

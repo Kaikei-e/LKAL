@@ -391,7 +391,7 @@ func TestSchemaConformanceInvalid(t *testing.T) {
 		})
 	}
 
-	for code := 501; code <= 510; code++ {
+	for code := 501; code <= 512; code++ {
 		c := fmt.Sprintf("L%d", code)
 		if !seenCodes[c] {
 			t.Errorf("data validation error code %s is not covered by any fixture in %s", c, dir)

@@ -1,0 +1,12 @@
+@lkal "0.1"
+
+lkal-schema = "0.3"
+
+root {
+  field "name" { type = .string }
+  field "ref" { type = .string }
+  key-ref "bad" {
+    from = "ref"
+    to = "name"
+  }
+}
