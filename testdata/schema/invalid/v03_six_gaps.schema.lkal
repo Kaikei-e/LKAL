@@ -1,0 +1,107 @@
+@lkal "0.1"
+
+lkal-schema = "0.3"
+id = "example/v03-resources"
+version = "0.3.0"
+
+def "capacity" {
+  type = .quantity
+  unit-scales {
+    Mi = 1
+    Gi = 1024
+    Ti = 1048576
+  }
+  min = 1Mi
+  max = 64Ti
+}
+
+def "capacity-range" {
+  type = .record
+  field "min" { use = &def/capacity }
+  field "max" { use = &def/capacity }
+  at-least-one "bound" = ["min", "max"]
+  non-decreasing "order" = ["min", "max"]
+}
+
+def "allocation" {
+  type = .record
+  discriminator = "mode"
+  field "mode" {
+    type = .enum
+    required = true
+    values = [.dedicated, .shared, .partitioned]
+  }
+  variant "dedicated" {}
+  variant "shared" {
+    field "max-tenants" { type = .int, required = true, min = 2 }
+  }
+  variant "partitioned" {
+    discriminator = "strategy"
+    field "strategy" {
+      type = .enum
+      required = true
+      values = [.static, .dynamic]
+    }
+    variant "static" {
+      field "slices" { type = .int, required = true, min = 1 }
+    }
+    variant "dynamic" {
+      field "min-slices" { type = .int, min = 1 }
+      field "max-slices" { type = .int, min = 1 }
+      at-least-one "slice-bound" = ["min-slices", "max-slices"]
+      non-decreasing "slice-order" = ["min-slices", "max-slices"]
+    }
+  }
+}
+
+def "pool" {
+  type = .record
+  field "capacity" { use = &def/capacity, required = true }
+}
+
+def "claim" {
+  type = .record
+  field "pool" { type = .string, required = true }
+  field "weight" { type = .decimal, min-exclusive = 0, max-exclusive = 100 }
+  field "memory" { use = &def/capacity-range, required = true }
+  field "allocation" { use = &def/allocation, required = true }
+  field "affinity" { type = .string }
+  field "anti-affinity" { type = .string }
+  at-most-one "placement" = ["affinity", "anti-affinity"]
+}
+
+def "link" {
+  type = .record
+  field "members" {
+    type = .list
+    required = true
+    min-items = 1
+    unique = true
+    items { type = .string }
+  }
+}
+
+def "group" {
+  type = .record
+  field "link" {
+    type = .map
+    value { use = &def/link }
+  }
+}
+
+root {
+  field "pool" {
+    type = .map
+    value { use = &def/pool }
+  }
+  field "claim" {
+    type = .map
+    value { use = &def/claim }
+  }
+  field "group" {
+    type = .map
+    value { use = &def/group }
+  }
+  key-ref "claim-pool" { from = "claim/*/pool", to = "pool" }
+  key-ref "link-members" { from = "group/*/link/*/members", to = "claim" }
+}

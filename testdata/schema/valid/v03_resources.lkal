@@ -1,0 +1,68 @@
+@lkal "0.1"
+
+pool "gpu-a" {
+  capacity = 8Ti
+}
+
+pool "gpu-b" {
+  capacity = 16Ti
+}
+
+claim "train-a" {
+  pool = "gpu-a"
+  weight = 1.5
+  memory {
+    min = 1024Mi
+    max = 1Gi
+  }
+  allocation {
+    mode = .dedicated
+  }
+  affinity = "rack-1"
+}
+
+claim "infer-b" {
+  pool = "gpu-a"
+  weight = 0.25
+  memory {
+    min = 4Gi
+    max = 16Gi
+  }
+  allocation {
+    mode = .shared
+    max-tenants = 4
+  }
+  anti-affinity = "rack-2"
+}
+
+claim "eval-c" {
+  pool = "gpu-b"
+  weight = 50.0
+  memory {
+    min = 2Gi
+  }
+  allocation {
+    mode = .partitioned
+    strategy = .static
+    slices = 4
+  }
+}
+
+claim "batch-d" {
+  pool = "gpu-b"
+  memory {
+    max = 32Gi
+  }
+  allocation {
+    mode = .partitioned
+    strategy = .dynamic
+    min-slices = 2
+    max-slices = 8
+  }
+}
+
+group "mesh" {
+  link "fabric" {
+    members = ["train-a", "infer-b"]
+  }
+}

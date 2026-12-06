@@ -1,0 +1,8 @@
+@lkal "0.1"
+
+lkal-schema = "0.3"
+
+root {
+  field "min" { type = .int }
+  at-least-one "bound" = ["min", "nope"]
+}
