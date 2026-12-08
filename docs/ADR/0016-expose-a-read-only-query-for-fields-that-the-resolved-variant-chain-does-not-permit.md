@@ -1,6 +1,6 @@
 ---
 title: 解決済みバリアント連鎖が許可しない存在フィールドを列挙する読み取り専用クエリ InactiveVariantFields を schema パッケージに公開する
-status: proposed
+status: accepted
 date: 2026-12-08
 depends-on: ["0015", "0006"]
 ---

@@ -86,7 +86,7 @@ Error codes are grouped by stage:
 | `L101`–`L107` | Syntax | broken header (`L101`), bare word value (`L102`), unclosed bracket (`L103`), gap in `\\` lines (`L104`), `@lkal` declaration (`L105`), unexpected token (`L106`), >1000 nesting depth (`L107`) |
 | `L201`–`L207` | Semantic | duplicate key or conflicting path (`L201`), mixed-type list (`L204`), `$`-prefixed key or label (`L205`), unsupported version (`L207`) |
 | `L301`–`L305` | LKAL-JSON | invalid JSON (`L301`), `null` (`L302`), exponent notation (`L303`), non-scalar list element (`L304`), malformed `$enum` / `$qty` / `$ref` tag (`L305`) |
-| `L401`–`L403` | Path / Value | malformed path (`L401`), path not found (`L402`), invalid `Value` for `Set`, `ValidateValue`, or `Complete` (`L403`) |
+| `L401`–`L403` | Path / Value | malformed path (`L401`), path not found (`L402`), invalid `Value` for `Set`, `ValidateValue`, `Complete`, or `InactiveVariantFields` (`L403`) |
 | `L501`–`L512` | Schema Validation | type mismatch (`L501`), missing required field (`L502`), unknown or reserved field (`L503`), value out of range (`L504`), pattern mismatch (`L505`), value not allowed (`L506`), unit not allowed (`L507`), reference target not allowed (`L508`), duplicate value (`L509`), invalid map key (`L510`), conflicting fields (`L511`), unresolved key reference (`L512`) |
 | `L601`–`L607` | Schema Compile | invalid schema (`L601`), unresolved definition (`L602`), definition cycle (`L603`), invalid pattern (`L604`), default does not match its type (`L605`), conflicting constraints (`L606`), unsupported schema version (`L607`) |
 
@@ -114,6 +114,7 @@ Schemas are `@lkal "0.1"` documents (`lkal-schema = "0.2"` or `"0.3"`, `root { �
 | `s.Validate(f)`, `s.ValidateValue(v)` | Validate a `*lkal.File` (with source positions and `Error.Path`) or an arbitrary `lkal.Value` (`L501`–`L512`). `ValidateValue` and `Complete` return `L403` when the value itself breaks LKAL's structural rules (duplicate keys, mixed lists, nesting over 1000, and the same cases as `Set`) |
 | `s.Default(path)` | Look up the declared default `lkal.Value` for a schema `/` path |
 | `s.Complete(v)` | Return a new `lkal.Value` with missing optional fields populated with their declared defaults when their parent `Record` already exists (idempotent; never mutates `v`) |
+| `s.InactiveVariantFields(v)` | Return the sorted canonical `/` paths of present fields belonging only to non-selected variants of resolved discriminators (read-only; never mutates `v` or allocates defaults; returns `L403` on structurally invalid or non-record `v`) |
 
 #### Schema language 0.3
 
