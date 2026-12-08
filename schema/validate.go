@@ -418,6 +418,26 @@ func lookupEffectiveField(spec *typeSpec, chain []activeVariant, name string) (*
 	return nil, false
 }
 
+type variantFieldStatus uint8
+
+const (
+	variantFieldNone variantFieldStatus = iota
+	variantFieldSuppressed
+	variantFieldInactive
+)
+
+func classifyUndeclaredVariantField(chain []activeVariant, unresolvedVS *variantSet, key string) (variantFieldStatus, activeVariant) {
+	if unresolvedVS != nil && unresolvedVS.allFieldNames[key] {
+		return variantFieldSuppressed, activeVariant{}
+	}
+	for i := len(chain) - 1; i >= 0; i-- {
+		if chain[i].vs.allFieldNames[key] {
+			return variantFieldInactive, chain[i]
+		}
+	}
+	return variantFieldNone, activeVariant{}
+}
+
 func (v *validator) validateRecord(spec *typeSpec, rec lkal.Record, path []string) {
 	present := make(map[string]lkal.Value, len(rec.Fields))
 	for _, f := range rec.Fields {
@@ -455,20 +475,12 @@ func (v *validator) validateRecord(spec *typeSpec, rec lkal.Record, path []strin
 			v.addErr(v.locate(childPath).Key, childPath, "L503", fmt.Sprintf("field %s is reserved", quoteString(f.Key)))
 			continue
 		}
-		if unresolvedVS != nil && unresolvedVS.allFieldNames[f.Key] {
+		switch status, av := classifyUndeclaredVariantField(chain, unresolvedVS, f.Key); status {
+		case variantFieldSuppressed:
 			continue
-		}
-		disallowed := false
-		for i := len(chain) - 1; i >= 0; i-- {
-			av := chain[i]
-			if av.vs.allFieldNames[f.Key] {
-				hint := fmt.Sprintf("field %s is not allowed when %s is .%s", quoteString(f.Key), formatKey(av.vs.discField), av.tag)
-				v.addErr(v.locate(childPath).Key, childPath, "L503", hint)
-				disallowed = true
-				break
-			}
-		}
-		if disallowed {
+		case variantFieldInactive:
+			hint := fmt.Sprintf("field %s is not allowed when %s is .%s", quoteString(f.Key), formatKey(av.vs.discField), av.tag)
+			v.addErr(v.locate(childPath).Key, childPath, "L503", hint)
 			continue
 		}
 		if !spec.open {
